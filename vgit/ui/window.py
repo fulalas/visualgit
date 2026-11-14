@@ -48,6 +48,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.config = Config()
         self.git = None
         self._drafts = dict(self.config.get_state('drafts', {}))
+        self._branch_filter = dict(self.config.get_state('branch_filter', {}))
         self._last_status = None
         self._last_rev = None
         self._poll_busy = False
@@ -131,7 +132,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.branches_panel = BranchesPanel(on_merge_from=self.merge_from,
                                             on_checkout=self.checkout_branch,
                                             on_delete=self.delete_branch,
-                                            on_create=self.create_branch)
+                                            on_create=self.create_branch,
+                                            on_selected=self._on_branch_selected)
         self.files_panel = FilesPanel(on_files_selected=self._on_files_selected,
                                       on_stage=self._stage_files,
                                       on_unstage=self._unstage_files,
@@ -361,6 +363,7 @@ class MainWindow(Gtk.ApplicationWindow):
         paths = [repo['path'] for repo in self.config.repos()]
         if self.git is not None and self.git.path not in paths:
             self._drafts.pop(self.git.path, None)
+            self._branch_filter.pop(self.git.path, None)
             self._close_repo()
         items = [{'path': path, 'name': os.path.basename(path), 'branch': '…'}
                  for path in paths]
@@ -388,6 +391,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.git is None:
             return
         git = self.git
+        selected = self._branch_filter.get(git.path)
 
         def work():
             data, error = {}, None
@@ -396,7 +400,10 @@ class MainWindow(Gtk.ApplicationWindow):
                 data['branches'] = git.branches()
                 data['remotes'] = git.remote_branches()
                 data['status'] = git.status()
-                data['log'] = git.log()
+                ref = self._log_ref(selected, data['current'],
+                                    data['branches'], data['remotes'])
+                data['selected'] = selected if ref else None
+                data['log'] = git.log(ref=ref)
                 data['head'] = git.head_hash()
                 data['ahead'] = git.ahead_counts()
             except Exception as exc:
@@ -411,7 +418,7 @@ class MainWindow(Gtk.ApplicationWindow):
             else:
                 self.branches_panel.set_branches(
                     data['branches'], data['current'], data['remotes'],
-                    data['ahead'])
+                    data['ahead'], data['selected'])
                 self._apply_status(data['status'])
                 self.journal_panel.set_commits(data['log'], data['head'])
                 self._refresh_diff()
@@ -421,6 +428,44 @@ class MainWindow(Gtk.ApplicationWindow):
                 self._mark_refreshed()
             if on_done is not None:
                 on_done(error is None)
+            return False
+
+        threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def _log_ref(name, current, branches, remotes):
+        if not name:
+            return None
+        if name == current:
+            return 'HEAD'
+        if name in branches or name in remotes:
+            return name
+        return None
+
+    def _on_branch_selected(self, name):
+        if self.git is None:
+            return
+        git = self.git
+        if name:
+            self._branch_filter[git.path] = name
+        else:
+            self._branch_filter.pop(git.path, None)
+        self.config.set_state('branch_filter', self._branch_filter)
+
+        def work():
+            try:
+                current = git.current_branch()
+                ref = self._log_ref(name, current, git.branches(),
+                                    git.remote_branches())
+                result = (git.log(ref=ref), git.head_hash())
+            except (GitError, OSError):
+                result = None
+            GLib.idle_add(done, result)
+
+        def done(result):
+            if (result is not None and git is self.git
+                    and self._branch_filter.get(git.path) == name):
+                self.journal_panel.set_commits(*result)
             return False
 
         threading.Thread(target=work, daemon=True).start()

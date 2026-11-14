@@ -8,8 +8,12 @@ COL_MARKUP, COL_NAME, COL_KIND, COL_CURRENT = range(4)
 
 
 class BranchesPanel(Panel):
-    def __init__(self, on_merge_from, on_checkout, on_delete, on_create):
+    def __init__(self, on_merge_from, on_checkout, on_delete, on_create,
+                 on_selected):
         super().__init__('Branches')
+        self.on_selected = on_selected
+        self._selected = None
+        self._rebuilding = False
         self.on_merge_from = on_merge_from
         self.on_checkout = on_checkout
         self.on_delete = on_delete
@@ -24,10 +28,44 @@ class BranchesPanel(Panel):
         self.view.connect('button-press-event', self._on_button_press)
         self.view.connect('row-activated', self._on_row_activated)
         self.view.connect('key-press-event', self._on_key_press)
+        self.view.get_selection().connect('changed', self._on_selection_changed)
         self.scrolled.add(self.view)
 
-    def set_branches(self, names, current, remote_names=(), ahead=None):
-        ahead = ahead or {}
+    def set_branches(self, names, current, remote_names=(), ahead=None,
+                     selected=None):
+        self._rebuilding = True
+        try:
+            self._fill(names, current, remote_names, ahead or {})
+            self._select(selected)
+        finally:
+            self._rebuilding = False
+
+    def _select(self, name):
+        self._selected = None
+        if not name:
+            return
+        for parent in self.store:
+            for child in parent.iterchildren():
+                if child[COL_NAME] == name:
+                    self.view.expand_row(parent.path, False)
+                    self.view.get_selection().select_iter(child.iter)
+                    self._selected = name
+                    return
+
+    def _on_selection_changed(self, selection):
+        if self._rebuilding:
+            return
+        _model, itr = selection.get_selected()
+        name = None
+        if itr is not None:
+            name, kind, _current = self._row_info(itr)
+            if kind not in ('local', 'remote'):
+                name = None
+        if name != self._selected:
+            self._selected = name
+            self.on_selected(name)
+
+    def _fill(self, names, current, remote_names, ahead):
         self.store.clear()
         shown = list(names)
         if current and current not in shown:

@@ -274,13 +274,14 @@ class Git:
         return self._run('show', '--format=', '-M', '-m', '--first-parent',
                          commit, '--', path, check=False).stdout
 
-    def log(self, limit=300):
+    def log(self, limit=300, ref=None):
         fmt = SEP.join(['%H', '%h', '%an', '%ae', '%ad', '%D', '%s'])
         # --all + HEAD: keep the full history visible (every branch, remote
         # and tag) even when HEAD is detached on an older commit.
-        proc = self._run('log', '-n', str(limit), '--all', 'HEAD',
+        refs = [ref, '--'] if ref else ['--all', 'HEAD']
+        proc = self._run('log', '-n', str(limit),
                          '--topo-order', '--date=format:%Y-%m-%d %H:%M',
-                         '--pretty=format:' + fmt, check=False)
+                         '--pretty=format:' + fmt, *refs, check=False)
         if proc.returncode != 0:
             return []
         prefixes = tuple(r + '/' for r in self.remotes())
