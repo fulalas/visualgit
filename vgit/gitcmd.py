@@ -1,32 +1,17 @@
 import os
-import stat
 import subprocess
-import tempfile
+from urllib.parse import urlsplit
 
 SEP = '\x1f'
 
-# Handed to git via GIT_ASKPASS; the values come from environment variables
-# set only for that git subprocess.
-_ASKPASS_SCRIPT = """#!/bin/sh
-case "$1" in
-    [Uu]sername*) printf '%s\\n' "$VGIT_USERNAME" ;;
-    *) printf '%s\\n' "$VGIT_PASSWORD" ;;
-esac
-"""
-
-
-def _write_askpass():
-    fd, path = tempfile.mkstemp(prefix='vgit-askpass-', suffix='.sh')
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            f.write(_ASKPASS_SCRIPT)
-    except OSError:
-        os.unlink(path)
-        raise
-    os.chmod(path, stat.S_IRWXU)
-    return path
+_CRED_HELPER = ('!f() { test "$1" = get && printf \'username=%s\\npassword=%s\\n\' '
+                '"$VGIT_USERNAME" "$VGIT_PASSWORD"; }; f')
 
 _GIT_BINARY = 'git'
+
+
+def _one_line(value):
+    return value.replace('\r', '').replace('\n', '').replace('\0', '')
 
 
 def set_git_binary(path):
@@ -70,33 +55,44 @@ class Git:
         # Force English messages: error handling matches on git's output
         # (e.g. 'no upstream', 'tell me who you are').
         environ['LC_ALL'] = 'C'
-        askpass_file = None
+        config = []
         if auth:
             environ['GIT_TERMINAL_PROMPT'] = '0'
             creds = self.cred_provider() if self.cred_provider else None
             if creds and creds[0]:
-                askpass_file = _write_askpass()
-                environ['GIT_ASKPASS'] = askpass_file
-                environ['VGIT_USERNAME'] = creds[0]
-                environ['VGIT_PASSWORD'] = creds[1] or ''
+                for site in self._remote_sites():
+                    key = 'credential.%s.helper=' % site
+                    config += ['-c', key, '-c', key + _CRED_HELPER]
+                environ['VGIT_USERNAME'] = _one_line(creds[0])
+                environ['VGIT_PASSWORD'] = _one_line(creds[1] or '')
         if env:
             environ.update(env)
         try:
-            proc = subprocess.run([_GIT_BINARY, '-C', self.path] + list(args),
+            proc = subprocess.run([_GIT_BINARY, '-C', self.path] + config
+                                  + list(args),
                                   capture_output=True, text=True, env=environ)
         except OSError as exc:
             raise GitError('Could not run git (%s): %s' % (_GIT_BINARY, exc))
-        finally:
-            if askpass_file:
-                try:
-                    os.unlink(askpass_file)
-                except OSError:
-                    pass
         if check and proc.returncode not in ok_codes:
             message = proc.stderr.strip() or proc.stdout.strip() or \
                 'git %s failed (exit %d)' % (args[0], proc.returncode)
             raise GitError(message)
         return proc
+
+    def _remote_sites(self):
+        proc = self._run('remote', '-v', check=False)
+        sites = []
+        for line in proc.stdout.splitlines():
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            url = urlsplit(parts[1])
+            if url.scheme not in ('http', 'https'):
+                continue
+            site = '%s://%s' % (url.scheme, url.netloc.rpartition('@')[2])
+            if site not in sites:
+                sites.append(site)
+        return sites
 
     @staticmethod
     def is_repo(path):
@@ -460,13 +456,23 @@ class Git:
     def merge(self, branch):
         self._run('merge', '--no-edit', branch, env={'GIT_EDITOR': 'true'})
 
+    def _checkout(self, *args):
+        try:
+            self._run('checkout', *args)
+        except GitError as exc:
+            if 'already used by worktree' not in str(exc) and \
+                    'is already checked out at' not in str(exc):
+                raise
+            self._run('worktree', 'prune', check=False)
+            self._run('checkout', *args)
+
     def checkout(self, ref):
-        self._run('checkout', ref)
+        self._checkout(ref)
 
     def checkout_remote(self, remote_ref):
         local = remote_ref.partition('/')[2] or remote_ref
         if local in self.branches():
-            self._run('checkout', local)
+            self._checkout(local)
         else:
             self._run('checkout', '-b', local, '--track', remote_ref)
 
