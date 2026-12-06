@@ -4,12 +4,12 @@ from gi.repository import Gtk, GLib, Gdk
 
 from vgit.ui.panel import Panel, popup_menu, row_at_event
 
-COL_MARKUP, COL_NAME, COL_KIND, COL_CURRENT = range(4)
+COL_MARKUP, COL_NAME, COL_KIND, COL_CURRENT, COL_AHEAD = range(5)
 
 
 class BranchesPanel(Panel):
     def __init__(self, on_merge_from, on_checkout, on_delete, on_create,
-                 on_selected):
+                 on_push, on_selected):
         super().__init__('Branches')
         self.on_selected = on_selected
         self._selected = None
@@ -18,8 +18,9 @@ class BranchesPanel(Panel):
         self.on_checkout = on_checkout
         self.on_delete = on_delete
         self.on_create = on_create
+        self.on_push = on_push
 
-        self.store = Gtk.TreeStore(str, str, str, bool)
+        self.store = Gtk.TreeStore(str, str, str, bool, int)
         self.view = Gtk.TreeView(model=self.store)
         self.view.set_headers_visible(False)
         self.view.set_show_expanders(True)
@@ -73,7 +74,7 @@ class BranchesPanel(Panel):
 
         local_parent = self.store.append(None, [
             '<b>Local Branches (%d)</b>' % len(shown), '', 'local-header',
-            False])
+            False, 0])
         for name in shown:
             is_current = name == current
             escaped = GLib.markup_escape_text(name)
@@ -82,7 +83,8 @@ class BranchesPanel(Panel):
             if count:
                 markup += (' <span size="small" foreground="#ff9800">(%d)</span>'
                            % count)
-            self.store.append(local_parent, [markup, name, 'local', is_current])
+            self.store.append(local_parent, [markup, name, 'local', is_current,
+                                              count])
 
         remotes = {}
         for ref in remote_names:
@@ -93,11 +95,11 @@ class BranchesPanel(Panel):
         for remote in sorted(remotes):
             parent = self.store.append(None, [
                 '<b>%s (%d)</b>' % (GLib.markup_escape_text(remote),
-                                    len(remotes[remote])), '', 'header', False])
+                                    len(remotes[remote])), '', 'header', False, 0])
             for ref in sorted(remotes[remote], key=str.lower, reverse=True):
                 short = ref.partition('/')[2]
                 self.store.append(parent, [
-                    GLib.markup_escape_text(short), ref, 'remote', False])
+                    GLib.markup_escape_text(short), ref, 'remote', False, 0])
 
         self.view.expand_row(self.store.get_path(local_parent), False)
 
@@ -133,11 +135,17 @@ class BranchesPanel(Panel):
         if kind == 'local-header':
             popup_menu(view, event, [('Create branch...', self.on_create)])
             return True
-        if kind == 'header' or is_current:
+        if kind == 'header':
             return True
-        popup_menu(view, event, [
-            ('Checkout', lambda: self.on_checkout(name, kind)),
-            ('Merge from', lambda: self.on_merge_from(name)),
-            ('Delete...', lambda: self.on_delete(name, kind)),
-        ])
+        entries = []
+        if not is_current:
+            entries += [
+                ('Checkout', lambda: self.on_checkout(name, kind)),
+                ('Merge from', lambda: self.on_merge_from(name)),
+                ('Delete...', lambda: self.on_delete(name, kind)),
+            ]
+        if kind == 'local' and self.store[itr][COL_AHEAD]:
+            entries.append(('Push', lambda: self.on_push(name)))
+        if entries:
+            popup_menu(view, event, entries)
         return True

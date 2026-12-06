@@ -411,6 +411,9 @@ class Git:
                                check=False).stdout.strip()
             if remote:
                 return remote
+        return self._default_remote()
+
+    def _default_remote(self):
         remotes = self.remotes()
         if not remotes:
             raise GitError('No remote is configured for this repository.')
@@ -418,15 +421,25 @@ class Git:
             return 'origin'
         return remotes[0]
 
-    def effective_remote(self):
+    def _branch_push_remote(self, branch):
+        for key in ('branch.%s.pushRemote' % branch, 'remote.pushDefault',
+                    'branch.%s.remote' % branch):
+            remote = self._run('config', key, check=False).stdout.strip()
+            if remote and remote != '.':
+                return remote
+        return self._default_remote()
+
+    def effective_remote(self, branch=None):
         try:
+            if branch:
+                return self._branch_push_remote(branch)
             return self._push_remote()
         except GitError:
             return 'origin'
 
-    def remote_needs_password(self):
+    def remote_needs_password(self, branch=None):
         # HTTP(S) is the only transport the stored credentials apply to.
-        url = self.get_remote_url(self.effective_remote())
+        url = self.get_remote_url(self.effective_remote(branch))
         return url.startswith('http://') or url.startswith('https://')
 
     def remove_remote(self, name):
@@ -441,6 +454,14 @@ class Git:
                           auth=True)
             else:
                 raise GitError(err.strip() or 'git push failed')
+
+    def push_branch(self, branch):
+        ref = 'refs/heads/%s' % branch
+        has_upstream = bool(self._run('config', 'branch.%s.merge' % branch,
+                                      check=False).stdout.strip())
+        args = ['push'] if has_upstream else ['push', '--set-upstream']
+        self._run(*args, self._branch_push_remote(branch),
+                  '%s:%s' % (ref, ref), auth=True)
 
     def delete_local_branch(self, name):
         # -D so an unmerged branch still deletes; the UI confirms first.

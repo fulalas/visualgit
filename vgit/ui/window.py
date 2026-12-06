@@ -133,6 +133,7 @@ class MainWindow(Gtk.ApplicationWindow):
                                             on_checkout=self.checkout_branch,
                                             on_delete=self.delete_branch,
                                             on_create=self.create_branch,
+                                            on_push=self.push,
                                             on_selected=self._on_branch_selected)
         self.files_panel = FilesPanel(on_files_selected=self._on_files_selected,
                                       on_stage=self._stage_files,
@@ -610,7 +611,7 @@ class MainWindow(Gtk.ApplicationWindow):
         username, password = self.config.credentials(self.git.path)
         return bool(username and password)
 
-    def _remote_preflight(self, verb):
+    def _remote_preflight(self, verb, branch=None):
         if not self._require_repo() or self._remote_in_progress():
             return False
         if not Git.is_repo(self.git.path):
@@ -624,7 +625,7 @@ class MainWindow(Gtk.ApplicationWindow):
             return False
         # SSH and local-path remotes must not be blocked by the credentials
         # modal, which only covers HTTP(S).
-        if (self.git.remote_needs_password() and not self._credentials_set()
+        if (self.git.remote_needs_password(branch) and not self._credentials_set()
                 and not self.set_credentials(
                     self.git.path,
                     note='%s needs credentials for this repository, which are '
@@ -640,11 +641,17 @@ class MainWindow(Gtk.ApplicationWindow):
         self.toast.show_message('Pulling…')
         self._run_async(self.git.pull, self._on_remote_done('Pull'))
 
-    def push(self):
-        if not self._remote_preflight('Push'):
+    def push(self, name=None):
+        if not self._remote_preflight('Push', name):
             return
-        self.toast.show_message('Pushing…')
-        self._run_async(self.git.push, self._on_remote_done('Push'))
+        if name:
+            self.toast.show_message('Pushing "%s"…' % name)
+            work = lambda: self.git.push_branch(name)
+            verb = 'Push of "%s"' % name
+        else:
+            self.toast.show_message('Pushing…')
+            work, verb = self.git.push, 'Push'
+        self._run_async(work, self._on_remote_done(verb))
 
     def _on_remote_done(self, verb):
         def done(_result, error):
